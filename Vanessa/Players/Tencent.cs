@@ -44,38 +44,27 @@ internal sealed class Tencent : IMusicPlayer
     public Tencent(int pid)
     {
         _pid = pid;
-        using var p = Process.GetProcessById(pid);
-
-        foreach (ProcessModule module in p.Modules)
+        
+        var moduleBaseAddress = Utils.ProcessUtils.GetModuleBaseAddress(pid, "QQMusic.dll");
+        
+        if (moduleBaseAddress == IntPtr.Zero)
         {
-            if (!"QQMusic.dll".Equals(module.ModuleName))
-            {
-                continue;
-            }
-
-            var process = new ProcessMemory(pid);
-            var address = module.BaseAddress;
-
-            if (Memory.FindPattern(CurrentSongInfoPattern, pid, address, out var patternAddress))
-            {
-                var currentSongAddress = process.ReadInt32(patternAddress, 1);
-                _currentSongInfoAddress = currentSongAddress;
-            }
-
-            _process = process;
-
-            break;
+            throw new DllNotFoundException("Could not find QQMusic.dll in the target process. It might not be fully loaded yet.");
         }
-
-        if (_process is null)
+        
+        _process = new ProcessMemory(pid);
+        
+        if (Memory.FindPattern(CurrentSongInfoPattern, pid, moduleBaseAddress, out var patternAddress))
         {
-            throw new EntryPointNotFoundException("Failed to find process");
+            var songInfoPointer = _process.ReadInt32(patternAddress, 1);
+            _currentSongInfoAddress = songInfoPointer;
         }
-
+        
         if (_currentSongInfoAddress == 0)
         {
-            throw new EntryPointNotFoundException("_currentSongInfoAddress is 0");
+            throw new EntryPointNotFoundException("_currentSongInfoAddress is 0. Pattern might be outdated or process state is invalid.");
         }
+
     }
 
     public bool Validate(int pid)
@@ -89,6 +78,10 @@ internal sealed class Tencent : IMusicPlayer
         {
             return null;
         }
+        
+        // 停止也视为暂停播放
+        var playStatus = GetPlayStatus();
+        var isPaused = playStatus is 0 or 2;
 
         return new PlayerInfo
         {
@@ -99,9 +92,7 @@ internal sealed class Tencent : IMusicPlayer
             Cover    = GetAlbumThumbnailUrl(),
             Schedule = GetSongSchedule() * 0.001,
             Duration = GetSongDuration() * 0.001,
-            Pause    = IsPaused(),
-
-            // lock
+            Pause    = isPaused,
             Url = $"https://y.qq.com/n/ryqq/songDetail/{id}",
         };
     }
@@ -150,8 +141,12 @@ internal sealed class Tencent : IMusicPlayer
 
         return Encoding.UTF8.GetString(strBuffer);
     }
-
-    // 0 暂停， 1播放， 3缓冲
-    private bool IsPaused()
-        => _process.ReadInt32(_currentSongInfoAddress, (StdStringSize * 4) + 16) == 0;
+    
+    /// <summary>
+    /// 获取播放状态的原始值
+    /// 0: 暂停, 1: 播放, 2: 停止, 3: 缓冲
+    /// </summary>
+    /// <returns>播放状态的整数值</returns>
+    private int GetPlayStatus()
+        => _process.ReadInt32(_currentSongInfoAddress, (StdStringSize * 4) + 16);
 }
